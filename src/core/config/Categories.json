@@ -281,6 +281,7 @@
             "Parse TLS record",
             "Parse UDP",
             "Strip UDP header",
+            "Parse Modbus TCP",
             "Parse SSH Host Key",
             "Parse URI",
             "URL Encode",
