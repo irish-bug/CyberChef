@@ -42,6 +42,29 @@ function quoted(lines) {
 
 const AUTO = ["Hex", "Auto", "Auto"];
 
+// The same frame as Wireshark's "Copy as Hex Dump" gives it, with a text column
+const READ_COILS_WIRESHARK_DUMP = [
+    "0000  00 00 a7 12 34 56 00 0c 29 4f a1 33 08 00 45 00   ....4V..)O.3..E.",
+    "0010  00 34 00 02 40 00 40 06 b7 1f c0 a8 01 32 c0 a8   .4..@.@......2..",
+    "0020  01 14 cf 55 01 f6 00 00 00 01 00 00 00 01 50 18   ...U..........P.",
+    "0030  04 00 ab cd 00 00 00 02 00 00 00 06 01 01 00 00   ................",
+    "0040  00 01                                             ..",
+].join("\n");
+
+// The same frame as hexdump -C (and CyberChef's To Hexdump) gives it
+const READ_COILS_HEXDUMP_C = [
+    "00000000  00 00 a7 12 34 56 00 0c  29 4f a1 33 08 00 45 00  |....4V..)O.3..E.|",
+    "00000010  00 34 00 02 40 00 40 06  b7 1f c0 a8 01 32 c0 a8  |.4..@.@......2..|",
+    "00000020  01 14 cf 55 01 f6 00 00  00 01 00 00 00 01 50 18  |...U..........P.|",
+    "00000030  04 00 ab cd 00 00 00 02  00 00 00 06 01 01 00 00  |................|",
+    "00000040  00 01                                             |..|",
+    "00000042",
+].join("\n");
+
+// The same request without its Ethernet header: IPv4, TCP and Modbus TCP
+const READ_COILS_IP = "45 00 00 34 00 02 40 00 40 06 B7 1F C0 A8 01 32 C0 A8 01 14 CF 55 01 F6 " +
+    "00 00 00 01 00 00 00 01 50 18 04 00 AB CD 00 00 00 02 00 00 00 06 01 01 00 00 00 01";
+
 TestRegister.addTests([
     {
         name: "Parse Modbus TCP: Ethernet frame, every layer decoded",
@@ -146,6 +169,112 @@ TestRegister.addTests([
         recipeConfig: [
             {op: "Parse Modbus TCP", args: AUTO},
             {op: "JPath expression", args: ["$[13,28].Description", "\\n"]}
+        ],
+    },
+    {
+        name: "Parse Modbus TCP: Linux cooked capture v2 (SLL2) frame",
+        input: "08 00 00 00 00 00 00 02 00 01 04 06 00 0C 29 4F A1 33 00 00 " + READ_COILS_IP,
+        expectedOutput: quoted([
+            "Protocol Type: IPv4 (0x0800)",
+            "Reserved: 0x0000",
+            "Interface Index: 2",
+            "Link-layer Address Type: 1 (Ethernet)",
+            "Packet Type: 4 (sent by us)",
+            "Link-layer Address Length: 6",
+            "Source Address: 00:0C:29:4F:A1:33",
+            "Version 4, Header Length 20 bytes",
+        ]),
+        recipeConfig: [
+            {op: "Parse Modbus TCP", args: AUTO},
+            {op: "JPath expression", args: ["$[0:8].Description", "\\n"]}
+        ],
+    },
+    {
+        name: "Parse Modbus TCP: Linux cooked capture v2 (SLL2) frame, Modbus offsets",
+        input: "08 00 00 00 00 00 00 02 00 01 04 06 00 0C 29 4F A1 33 00 00 " + READ_COILS_IP,
+        // 20-byte SLL2 header + 20-byte IPv4 header + 20-byte TCP header + 7-byte MBAP header
+        expectedOutput: [67, 68, 70].join("\n"),
+        recipeConfig: [
+            {op: "Parse Modbus TCP", args: AUTO},
+            {op: "JPath expression", args: ["$[-3:].Offset", "\\n"]}
+        ],
+    },
+    {
+        name: "Parse Modbus TCP: Linux cooked capture (SLL) frame",
+        input: "00 04 00 01 00 06 00 0C 29 4F A1 33 00 00 08 00 " + READ_COILS_IP,
+        expectedOutput: quoted([
+            "Packet Type: 4 (sent by us)",
+            "Link-layer Address Type: 1 (Ethernet)",
+            "Link-layer Address Length: 6",
+            "Source Address: 00:0C:29:4F:A1:33",
+            "Protocol Type: IPv4 (0x0800)",
+            "Version 4, Header Length 20 bytes",
+        ]),
+        recipeConfig: [
+            {op: "Parse Modbus TCP", args: AUTO},
+            {op: "JPath expression", args: ["$[0:6].Description", "\\n"]}
+        ],
+    },
+    {
+        name: "Parse Modbus TCP: unrecognised link layer skipped",
+        // BSD loopback header (AF_INET, little-endian) before the IPv4 header
+        input: "02 00 00 00 " + READ_COILS_IP,
+        expectedOutput: quoted([
+            "Unrecognised link-layer header (4 bytes), skipped: 02 00 00 00",
+            "Version 4, Header Length 20 bytes",
+        ]),
+        recipeConfig: [
+            {op: "Parse Modbus TCP", args: AUTO},
+            {op: "JPath expression", args: ["$[0:2].Description", "\\n"]}
+        ],
+    },
+    {
+        name: "Parse Modbus TCP: unrecognised input warns",
+        input: "08 00 00 00 00 00 00 10 00 01 03 06",
+        expectedOutput: "\"Warning: the input does not look like an Ethernet, Linux cooked capture, IPv4, TCP or Modbus TCP header, " +
+            "so it has been decoded as a bare Modbus TCP ADU and the fields below are probably wrong. " +
+            "Only Modbus over IPv4 is supported. If this came from a capture, set 'Input starts at' to its first layer.\"",
+        recipeConfig: [
+            {op: "Parse Modbus TCP", args: AUTO},
+            {op: "JPath expression", args: ["$[0].Description", "\\n"]}
+        ],
+    },
+    {
+        name: "Parse Modbus TCP: Wireshark hex dump with offsets and text column",
+        input: READ_COILS_WIRESHARK_DUMP,
+        expectedOutput: quoted([
+            "Note: read as a hex dump; the offset column and any text column were ignored",
+            "Destination MAC: 00:00:A7:12:34:56",
+            "Function Code: 01 (Read Coils)",
+            "Starting Address: Coil 0",
+            "Quantity: 1 Coil",
+        ]),
+        recipeConfig: [
+            {op: "Parse Modbus TCP", args: AUTO},
+            {op: "JPath expression", args: ["$[0,1,26,27,28].Description", "\\n"]}
+        ],
+    },
+    {
+        name: "Parse Modbus TCP: hexdump -C style dump",
+        input: READ_COILS_HEXDUMP_C,
+        expectedOutput: quoted([
+            "Note: read as a hex dump; the offset column and any text column were ignored",
+            "Destination MAC: 00:00:A7:12:34:56",
+            "Quantity: 1 Coil",
+        ]),
+        recipeConfig: [
+            {op: "Parse Modbus TCP", args: AUTO},
+            {op: "JPath expression", args: ["$[0,1,28].Description", "\\n"]}
+        ],
+    },
+    {
+        name: "Parse Modbus TCP: hex dump with a missing line",
+        input: READ_COILS_WIRESHARK_DUMP.split("\n").filter((line, i) => i !== 2).join("\n"),
+        expectedOutput: // 50 of the 66 bytes remain, so the TCP header at offset 34 is cut short
+            "Need at least 20 bytes for a TCP header at offset 34, but there are 16. " +
+            "The hex dump's offsets jump at line 3, so some bytes may be missing from the copy.",
+        recipeConfig: [
+            {op: "Parse Modbus TCP", args: AUTO},
         ],
     },
     {
